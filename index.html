@@ -1,0 +1,499 @@
+<!doctype html>
+<html lang="fr-CA">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Stationnement Ahuntsic-Cartierville</title>
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.css">
+<style>
+  :root {
+    --bg: #f6f7f9;
+    --panel: #ffffff;
+    --text: #1b1f24;
+    --muted: #5b6573;
+    --border: #d9dee5;
+    --accent: #1f5fbf;
+    --ok: #1e9e4a;
+    --limit: #e0a800;
+    --reserve: #e8711a;
+    --ban: #d4282f;
+    --pay: #2b6fd6;
+    --unknown: #8a94a3;
+    --shadow: 0 2px 12px rgba(0,0,0,.12);
+  }
+  @media (prefers-color-scheme: dark) {
+    :root:not([data-theme="light"]) {
+      --bg: #12151a; --panel: #1c2027; --text: #e8ebef; --muted: #9aa4b2;
+      --border: #313844; --accent: #6ea2ff; --shadow: 0 2px 12px rgba(0,0,0,.5);
+    }
+  }
+  :root[data-theme="dark"] {
+    --bg: #12151a; --panel: #1c2027; --text: #e8ebef; --muted: #9aa4b2;
+    --border: #313844; --accent: #6ea2ff; --shadow: 0 2px 12px rgba(0,0,0,.5);
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; }
+  body {
+    background: var(--bg); color: var(--text);
+    font: 15px/1.4 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  }
+  #map { position: absolute; inset: 0; }
+  .card {
+    position: absolute; z-index: 1000; left: 16px; top: 16px;
+    width: min(360px, calc(100% - 32px));
+    background: var(--panel); border: 1px solid var(--border);
+    border-radius: 12px; box-shadow: var(--shadow); padding: 12px 14px;
+  }
+  .card h1 { font-size: 16px; margin: 0 0 2px; }
+  .card .sub { color: var(--muted); font-size: 12.5px; margin: 0 0 10px; }
+  .row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+  input[type="datetime-local"] {
+    flex: 1 1 140px; min-width: 0; font: inherit; color: var(--text);
+    background: var(--bg); border: 1px solid var(--border); border-radius: 8px; padding: 6px 8px;
+  }
+  button {
+    font: inherit; color: var(--text); background: var(--bg);
+    border: 1px solid var(--border); border-radius: 8px; padding: 6px 10px; cursor: pointer;
+  }
+  button:hover { border-color: var(--accent); }
+  .legend { list-style: none; margin: 10px 0 0; padding: 0; display: grid; gap: 4px; }
+  .legend label { display: flex; align-items: center; gap: 8px; cursor: pointer; font-size: 14px; }
+  .legend .n { margin-left: auto; color: var(--muted); font-variant-numeric: tabular-nums; font-size: 12.5px; }
+  .dot { width: 12px; height: 12px; border-radius: 50%; flex: none; border: 1.5px solid rgba(0,0,0,.25); }
+  .status { margin-top: 8px; font-size: 12.5px; color: var(--muted); }
+  .status.err { color: var(--ban); }
+  .note { margin-top: 8px; font-size: 11.5px; color: var(--muted); }
+  .toggle { display: none; }
+  .collapsed .body { display: none; }
+  @media (max-width: 600px) {
+    .card { top: auto; bottom: 16px; padding: 10px 12px; max-height: 70vh; overflow: auto; }
+    .card h1 { font-size: 15px; }
+    .card .sub { margin-bottom: 8px; }
+    .toggle { display: inline-block; float: right; padding: 2px 8px; }
+  }
+  /* Popups */
+  .leaflet-popup-content-wrapper, .leaflet-popup-tip { background: var(--panel); color: var(--text); }
+  .leaflet-popup-content { margin: 10px 12px; font-size: 13.5px; min-width: 220px; }
+  .pp-title { font-weight: 600; margin-bottom: 6px; display: flex; align-items: center; gap: 6px; }
+  .pp-sign { border-top: 1px solid var(--border); padding: 6px 0; }
+  .pp-sign .raw { font-family: ui-monospace, Menlo, Consolas, monospace; font-size: 12.5px; }
+  .pp-sign .meta { color: var(--muted); font-size: 12px; }
+  .pp-sign.active .meta b { color: var(--text); }
+  .warn { color: var(--reserve); }
+  .leaflet-container { background: var(--bg); }
+</style>
+</head>
+<body>
+<div id="map"></div>
+
+<section class="card" id="card">
+  <button class="toggle" id="toggle" aria-label="Afficher ou masquer le panneau">▾</button>
+  <h1>Stationnement : Ahuntsic-Cartierville</h1>
+  <p class="sub">Panneaux de la Ville de Montréal, lus en direct</p>
+  <div class="row">
+    <input type="datetime-local" id="when" aria-label="Date et heure">
+    <button id="now">Maintenant</button>
+    <button id="locate" title="Centrer sur ma position" aria-label="Centrer sur ma position">📍</button>
+  </div>
+  <div class="body">
+    <ul class="legend" id="legend"></ul>
+    <div class="status" id="status">Chargement des panneaux…</div>
+    <div class="note">Chaque point est un poteau. Sa couleur indique la règle la plus restrictive en vigueur au moment choisi, tous côtés confondus. Touchez un poteau pour lire chaque panneau. Sans panneau, le stationnement est généralement permis. En cas de doute, la signalisation sur place a toujours priorité.</div>
+  </div>
+</section>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js"></script>
+<script>
+"use strict";
+
+/* ------------------------------------------------------------------ */
+/* Configuration                                                       */
+/* ------------------------------------------------------------------ */
+const API = "https://donnees.montreal.ca/api/3/action/datastore_search";
+const RESOURCE_ID = "7f1d4ae9-1a12-46d7-953e-6b9c18c78680"; // Signalisation (stationnement sur rue)
+const ARRONDISSEMENT = {
+  nom: "Ahuntsic - Cartierville",
+  q: "Ahuntsic",
+  centre: [45.552, -73.665],
+  zoom: 14,
+};
+const FIELDS = ["POTEAU_ID_POT", "DESCRIPTION_RPA", "FLECHE_PAN", "Longitude", "Latitude", "NOM_ARROND"];
+
+const CATS = {
+  interdit: { label: "Interdit (stationnement ou arrêt)", color: "var(--ban)", rank: 5 },
+  reserve:  { label: "Réservé (vignette, livraison, handicapés…)", color: "var(--reserve)", rank: 4 },
+  limite:   { label: "Permis, durée limitée", color: "var(--limit)", rank: 3 },
+  payant:   { label: "Parcomètre (payant)", color: "var(--pay)", rank: 2 },
+  permis:   { label: "Permis (aucune restriction active)", color: "var(--ok)", rank: 1 },
+};
+const FLECHES = { "0": "sans flèche", "2": "← vers la gauche", "3": "→ vers la droite", "8": "↔ des deux côtés" };
+
+/* ------------------------------------------------------------------ */
+/* Interprétation du texte des panneaux (codification RPA)             */
+/* ------------------------------------------------------------------ */
+const MONTHS = [
+  ["JANVIER", 1], ["JANV", 1], ["FEVRIER", 2], ["FEV", 2], ["MARS", 3], ["AVRIL", 4], ["AVR", 4],
+  ["MAI", 5], ["JUIN", 6], ["JUILLET", 7], ["JUIL", 7], ["AOUT", 8], ["SEPTEMBRE", 9], ["SEPT", 9],
+  ["OCTOBRE", 10], ["OCT", 10], ["NOVEMBRE", 11], ["NOV", 11], ["DECEMBRE", 12], ["DEC", 12],
+];
+const MONTH_RE = MONTHS.map(m => m[0]).join("|");
+const MONTH_NUM = Object.fromEntries(MONTHS);
+const LAST_DAY = [0, 31, 29, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
+const DAYS = {
+  DIMANCHE: 0, DIM: 0, LUNDI: 1, LUNDRI: 1, LUN: 1, MARDI: 2, MAR: 2, MERCREDI: 3, MER: 3,
+  JEUDI: 4, JEU: 4, VENDREDI: 5, VEN: 5, SAMEDI: 6, SAM: 6,
+};
+const DAY_RE = "DIMANCHE|DIM|LUNDI|LUNDRI|LUN|MARDI|MAR|MERCREDI|MER|JEUDI|JEU|VENDREDI|VEN|SAMEDI|SAM";
+const RANGE_SRC = "(\\d{1,2})\\s*H(\\d{2})?\\s*(?:-|\\bA\\b)\\s*(\\d{1,2})(?:\\s*H(\\d{2})?)?";
+
+function normalize(s) {
+  return (s || "")
+    .normalize("NFD").replace(/[̀-ͯ]/g, "")
+    .toUpperCase().replace(/[`’]/g, "'").replace(/\s+/g, " ").trim();
+}
+
+/** Turns a sign's text into a rule object. */
+function parseSign(raw) {
+  const t = normalize(raw);
+  const rule = {
+    raw, type: "info", label: "", always: false, clauses: [], season: null,
+    school: false, invert: false, exception: null, duration: null, confident: true,
+  };
+  let rest = t;
+
+  // 1. Type of sign
+  const isNoStop = /^\\A\b/.test(t) || /^A \d/.test(t);
+  const isNoPark = /^\\P\b/.test(t);
+  const isPark = /^P\b/.test(t);
+  if (isNoStop) { rule.type = "interdit"; rule.label = "Arrêt interdit"; }
+  else if (isNoPark) { rule.type = "interdit"; rule.label = "Stationnement interdit"; }
+  else if (isPark) { rule.type = "limite"; rule.label = "Stationnement permis"; }
+  else if (/PARCOMETRE/.test(t)) { rule.type = "payant"; rule.label = "Parcomètre"; rule.always = true; return rule; }
+  else { rule.type = "info"; rule.label = "Panonceau d'information"; return rule; }
+  rest = rest.replace(/^\\?[AP]\b/, " ");
+
+  // Signs that do not target regular cars
+  if (isNoPark && /\bAUX (CAMIONS|AUTOBUS)\b/.test(t)) {
+    rule.type = "info"; rule.label = "Vise seulement les " + (/CAMIONS/.test(t) ? "camions" : "autobus");
+    return rule;
+  }
+
+  // 2. Duration (P 60 MIN, P 02H…)
+  const dur = rest.match(/^\s*(\d{1,3})\s*(MIN\b\.?|H\b)(?!\s*(?:-|A\s+\d))/);
+  if (dur) {
+    const n = parseInt(dur[1], 10);
+    rule.duration = /MIN/.test(dur[2]) ? n : n * 60;
+    rest = rest.slice(dur[0].length);
+  }
+  if (isPark) {
+    if (/\b(EN FILE|A ANGLE)\b/.test(t)) { rule.type = "info"; rule.label = /ANGLE/.test(t) ? "Stationnement en angle" : "Stationnement en file"; return rule; }
+    if (/DEBARCADERE|GARDERIE/.test(t)) { rule.type = "reserve"; rule.label = "Débarcadère"; }
+    if (rule.duration) rule.label = `Permis ${fmtDuration(rule.duration)} max.`;
+    else if (rule.type === "limite") rule.label = "Permis durant la plage indiquée";
+  }
+
+  // 3. Exceptions (EXCEPTE …)
+  const exc = rest.match(/\b(?:EXCEPTE|EXEPTE|SAUF)\b\s*(.*)$/);
+  if (exc) {
+    const what = exc[1];
+    if (/^\d/.test(what)) {
+      rule.invert = true; // "\P EXCEPTE 09h-17h JEUDI" = interdit sauf durant cette plage
+      rest = rest.replace(/\b(?:EXCEPTE|EXEPTE|SAUF)\b/, " ");
+    } else {
+      rule.exception = describeException(what);
+      if (rule.type === "interdit" && !isNoStop) {
+        rule.type = "reserve";
+        rule.label = "Réservé : " + rule.exception;
+      } else if (isNoStop) {
+        rule.label += " (sauf " + rule.exception + ")";
+      }
+      // keep any time ranges written after the exception ("EXCEPTE HANDICAPES 8h-18h")
+      rest = rest.slice(0, exc.index) + " " + what.replace(/\(.*?\)|S3R/g, " ").replace(/^[^\d]*/, " ");
+    }
+  }
+  if (/\bRESERVE\b/.test(t) && rule.type === "interdit" && isNoPark) {
+    rule.type = "reserve"; rule.label = "Réservé : " + describeException(t.split("RESERVE")[1] || "");
+  }
+
+  // 4. Season (1 AVRIL AU 1 DEC, SEPT A JUIN…)
+  const seasonRe = new RegExp(`(\\d{1,2})?\\s*(${MONTH_RE})\\b\\.?\\s*(?:AU|A|ET)\\s*(\\d{1,2})?\\s*(${MONTH_RE})\\b\\.?`);
+  const sm = rest.match(seasonRe);
+  if (sm) {
+    const m1 = MONTH_NUM[sm[2]], m2 = MONTH_NUM[sm[4]];
+    rule.season = { from: [m1, sm[1] ? +sm[1] : 1], to: [m2, sm[3] ? +sm[3] : LAST_DAY[m2]] };
+    rest = rest.replace(sm[0], " ");
+  }
+  if (/JOURS D'ECOLES?|JOURS DE CLASSE/.test(rest)) {
+    rule.school = true;
+    rule.season = rule.season || { from: [8, 25], to: [6, 23] };
+    rest = rest.replace(/JOURS D'ECOLES?|JOURS DE CLASSE/, " ");
+  }
+  if (/EN TOUT TEMPS/.test(rest)) { rule.always = true; rest = rest.replace(/\(?EN TOUT TEMPS\)?/, " "); }
+
+  // 5. Time ranges and days, read left to right
+  const tokRe = new RegExp(`${RANGE_SRC}|\\b(${DAY_RE})\\b\\.?|\\b(AU|A)\\b`, "g");
+  let ranges = [], days = [], pendingRangeOfDays = false, m;
+  const flush = () => {
+    if (ranges.length || days.length) rule.clauses.push({ ranges: ranges.length ? ranges : [[0, 1440]], days: days.length ? days : null });
+    ranges = []; days = [];
+  };
+  while ((m = tokRe.exec(rest))) {
+    if (m[1] !== undefined) {
+      if (days.length) flush();
+      const a = +m[1] * 60 + (m[2] ? +m[2] : 0);
+      let b = +m[3] * 60 + (m[4] ? +m[4] : 0);
+      if (b === 0 && a > 0) b = 1440;
+      ranges.push([a % 1440, b > 1440 ? b % 1440 : b]);
+    } else if (m[5]) {
+      const d = DAYS[m[5]];
+      if (pendingRangeOfDays && days.length) {
+        const start = days[days.length - 1];
+        for (let i = 1, x = (start + 1) % 7; i < 7; i++, x = (x + 1) % 7) { days.push(x); if (x === d) break; }
+        pendingRangeOfDays = false;
+      } else days.push(d);
+    } else if (m[6]) {
+      pendingRangeOfDays = days.length > 0;
+    }
+  }
+  flush();
+  if (rule.school) rule.clauses.forEach(c => { if (!c.days) c.days = [1, 2, 3, 4, 5]; });
+  if (rule.school && !rule.clauses.length) rule.clauses.push({ ranges: [[0, 1440]], days: [1, 2, 3, 4, 5] });
+
+  // Leftover digits we did not understand → mark as uncertain
+  const leftover = rest.replace(tokRe, " ").replace(/\(.*?\)|S3R|400X600/g, " ");
+  if (/\d/.test(leftover)) rule.confident = false;
+  if (!rule.clauses.length) rule.always = true;
+  return rule;
+}
+
+function describeException(s) {
+  const t = normalize(s);
+  if (/S3R/.test(t)) return "vignette de résident (S3R)";
+  if (/HANDICAP/.test(t)) return "personnes handicapées";
+  if (/LIVRAISON/.test(t)) return "livraison";
+  if (/TAXI/.test(t)) return "taxis";
+  if (/VOITURE ELECTRIQUE/.test(t)) return "véhicules électriques en recharge";
+  if (/MOTO/.test(t)) return "motos";
+  if (/AUTOBUS/.test(t)) return "autobus";
+  if (/POLICE/.test(t)) return "police";
+  if (/BIBLIOBUS/.test(t)) return "bibliobus";
+  const clean = t.replace(/\(.*?\)|\d.*$/g, "").trim().toLowerCase();
+  return clean || "certains véhicules";
+}
+
+function fmtDuration(min) { return min % 60 ? `${min} min` : `${min / 60} h`; }
+function fmtTime(m) { const h = Math.floor(m / 60) % 24, mm = m % 60; return `${h}h${mm ? String(mm).padStart(2, "0") : ""}`; }
+
+/** Is the rule in force at date d? */
+function inSeason(season, d) {
+  if (!season) return true;
+  const v = (d.getMonth() + 1) * 100 + d.getDate();
+  const a = season.from[0] * 100 + season.from[1], b = season.to[0] * 100 + season.to[1];
+  return a <= b ? v >= a && v <= b : v >= a || v <= b;
+}
+function clauseActive(c, d) {
+  const t = d.getHours() * 60 + d.getMinutes(), day = d.getDay(), prev = (day + 6) % 7;
+  const dayOk = x => !c.days || c.days.includes(x);
+  return c.ranges.some(([a, b]) => {
+    if (a < b) return dayOk(day) && t >= a && t < b;
+    if (a === b) return dayOk(day);
+    return (dayOk(day) && t >= a) || (dayOk(prev) && t < b); // overnight range
+  });
+}
+function ruleActive(r, d) {
+  if (r.type === "info") return false;
+  if (r.type === "payant") return true;
+  if (!inSeason(r.season, d)) return r.invert ? true : false;
+  let on = r.always || r.clauses.some(c => clauseActive(c, d));
+  if (r.always && r.clauses.length && !r.invert) on = r.clauses.some(c => clauseActive(c, d));
+  return r.invert ? !on : on;
+}
+function describeRule(r) {
+  const parts = [];
+  r.clauses.forEach(c => {
+    const rs = c.ranges.map(([a, b]) => (a === 0 && b === 1440) ? "toute la journée" : `${fmtTime(a)}–${fmtTime(b)}`).join(" et ");
+    const ds = c.days ? c.days.map(x => ["dim", "lun", "mar", "mer", "jeu", "ven", "sam"][x]).join(", ") : "tous les jours";
+    parts.push(`${rs} (${ds})`);
+  });
+  if (r.season) parts.push(`du ${r.season.from[1]}/${r.season.from[0]} au ${r.season.to[1]}/${r.season.to[0]}`);
+  if (r.school) parts.push("jours d'école (approx. lun–ven, fin août à juin)");
+  if (!parts.length && r.always && !["info", "payant"].includes(r.type)) parts.push("en tout temps");
+  return (r.invert ? "sauf " : "") + parts.join(", ");
+}
+
+/* ------------------------------------------------------------------ */
+/* Données                                                             */
+/* ------------------------------------------------------------------ */
+async function fetchSigns() {
+  const out = [];
+  let offset = 0, total = Infinity;
+  while (offset < total) {
+    const url = new URL(API);
+    url.search = new URLSearchParams({
+      resource_id: RESOURCE_ID, q: ARRONDISSEMENT.q, limit: "32000", offset: String(offset),
+      fields: FIELDS.join(","), records_format: "lists",
+    });
+    let res, tries = 0;
+    while (true) {
+      try { res = await fetch(url); if (res.ok) break; throw new Error("HTTP " + res.status); }
+      catch (e) { if (++tries >= 3) throw e; await new Promise(r => setTimeout(r, 800 * tries)); }
+    }
+    const json = await res.json();
+    if (!json.success) throw new Error("Réponse invalide de l'API");
+    total = json.result.total;
+    out.push(...json.result.records);
+    if (!json.result.records.length) break;
+    offset += json.result.records.length;
+  }
+  return out;
+}
+
+function groupPoles(rows) {
+  const idx = Object.fromEntries(FIELDS.map((f, i) => [f, i]));
+  const poles = new Map();
+  for (const r of rows) {
+    if (r[idx.NOM_ARROND] !== ARRONDISSEMENT.nom) continue;
+    const lat = parseFloat(r[idx.Latitude]), lon = parseFloat(r[idx.Longitude]);
+    if (!isFinite(lat) || !isFinite(lon)) continue;
+    const id = r[idx.POTEAU_ID_POT];
+    let p = poles.get(id);
+    if (!p) { p = { id, lat, lon, signs: [] }; poles.set(id, p); }
+    p.signs.push({ rule: parseSign(r[idx.DESCRIPTION_RPA]), arrow: String(r[idx.FLECHE_PAN] ?? "0") });
+  }
+  return [...poles.values()];
+}
+
+function poleStatus(p, d) {
+  let best = "permis";
+  for (const s of p.signs) {
+    if (!ruleActive(s.rule, d)) continue;
+    const c = s.rule.type;
+    if (CATS[c] && CATS[c].rank > CATS[best].rank) best = c;
+  }
+  return best;
+}
+
+/* ------------------------------------------------------------------ */
+/* Carte                                                               */
+/* ------------------------------------------------------------------ */
+const map = L.map("map", { preferCanvas: true, zoomControl: false }).setView(ARRONDISSEMENT.centre, ARRONDISSEMENT.zoom);
+L.control.zoom({ position: "topright" }).addTo(map);
+L.tileLayer("https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png", {
+  maxZoom: 19, attribution: '&copy; OpenStreetMap · Données : Ville de Montréal',
+}).addTo(map);
+const renderer = L.canvas({ padding: 0.5 });
+
+const cssVar = n => getComputedStyle(document.documentElement).getPropertyValue(n).trim();
+const colorOf = cat => cssVar(CATS[cat].color.slice(4, -1));
+
+const whenInput = document.getElementById("when");
+const statusEl = document.getElementById("status");
+const legendEl = document.getElementById("legend");
+const visible = Object.fromEntries(Object.keys(CATS).map(k => [k, true]));
+let poles = [], markers = [];
+
+function toLocalInput(d) {
+  const z = n => String(n).padStart(2, "0");
+  return `${d.getFullYear()}-${z(d.getMonth() + 1)}-${z(d.getDate())}T${z(d.getHours())}:${z(d.getMinutes())}`;
+}
+function currentDate() { return whenInput.value ? new Date(whenInput.value) : new Date(); }
+
+function buildLegend(counts = {}) {
+  legendEl.innerHTML = "";
+  for (const [k, c] of Object.entries(CATS)) {
+    const li = document.createElement("li");
+    li.innerHTML = `<label><input type="checkbox" ${visible[k] ? "checked" : ""} data-k="${k}">
+      <span class="dot" style="background:${c.color}"></span>${c.label}<span class="n">${counts[k] ?? ""}</span></label>`;
+    legendEl.appendChild(li);
+  }
+}
+legendEl.addEventListener("change", e => {
+  const k = e.target.dataset.k; if (!k) return;
+  visible[k] = e.target.checked; render();
+});
+
+function popupHtml(p, d) {
+  const st = poleStatus(p, d);
+  const signs = p.signs.map(s => {
+    const r = s.rule, on = ruleActive(r, d);
+    const when = describeRule(r);
+    return `<div class="pp-sign ${on ? "active" : ""}">
+      <div class="raw">${escapeHtml(r.raw)}</div>
+      <div class="meta">${on ? "<b>● En vigueur</b>" : "○ Pas en vigueur"} · ${escapeHtml(r.label)}${when ? " · " + escapeHtml(when) : ""}</div>
+      <div class="meta">Flèche : ${FLECHES[s.arrow] || "code " + escapeHtml(s.arrow)}${r.confident ? "" : ' · <span class="warn">⚠ lecture incertaine</span>'}</div>
+    </div>`;
+  }).join("");
+  return `<div class="pp-title"><span class="dot" style="background:${CATS[st].color}"></span>${CATS[st].label}</div>
+    <div class="meta" style="color:var(--muted);font-size:12px;margin-bottom:4px">Poteau ${escapeHtml(p.id)} · ${d.toLocaleString("fr-CA", { dateStyle: "medium", timeStyle: "short" })}</div>${signs}`;
+}
+function escapeHtml(s) { return String(s).replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]); }
+
+function radiusFor(z) { return z <= 12 ? 2 : z === 13 ? 3 : z === 14 ? 4 : z === 15 ? 5 : 6; }
+map.on("zoomend", () => { const r = radiusFor(map.getZoom()); markers.forEach(m => m.setRadius(r)); });
+
+function render() {
+  const d = currentDate();
+  const counts = Object.fromEntries(Object.keys(CATS).map(k => [k, 0]));
+  markers.forEach(m => m.remove());
+  markers = [];
+  const colors = Object.fromEntries(Object.keys(CATS).map(k => [k, colorOf(k)]));
+  for (const p of poles) {
+    const st = poleStatus(p, d);
+    counts[st]++;
+    if (!visible[st]) continue;
+    const m = L.circleMarker([p.lat, p.lon], {
+      renderer, radius: radiusFor(map.getZoom()), weight: 1, color: "rgba(0,0,0,.45)", fillColor: colors[st], fillOpacity: 0.9,
+    });
+    m.on("click", () => m.bindPopup(popupHtml(p, currentDate()), { maxWidth: 320 }).openPopup());
+    m.addTo(map);
+    markers.push(m);
+  }
+  buildLegend(counts);
+}
+
+whenInput.value = toLocalInput(new Date());
+whenInput.addEventListener("change", render);
+document.getElementById("now").addEventListener("click", () => { whenInput.value = toLocalInput(new Date()); render(); });
+document.getElementById("locate").addEventListener("click", () => {
+  if (!navigator.geolocation) return;
+  navigator.geolocation.getCurrentPosition(
+    pos => { map.setView([pos.coords.latitude, pos.coords.longitude], 17); L.circleMarker([pos.coords.latitude, pos.coords.longitude], { radius: 7, color: "#fff", weight: 2, fillColor: "#1f5fbf", fillOpacity: 1 }).addTo(map); },
+    () => { statusEl.textContent = "Position non disponible."; }
+  );
+});
+document.getElementById("toggle").addEventListener("click", () => {
+  const card = document.getElementById("card");
+  card.classList.toggle("collapsed");
+  document.getElementById("toggle").textContent = card.classList.contains("collapsed") ? "▴" : "▾";
+});
+window.matchMedia("(prefers-color-scheme: dark)").addEventListener("change", render);
+
+buildLegend();
+if (window.matchMedia("(max-width: 600px)").matches) {
+  document.getElementById("card").classList.add("collapsed");
+  document.getElementById("toggle").textContent = "▴";
+}
+fetchSigns()
+  .then(rows => {
+    poles = groupPoles(rows);
+    const nSigns = poles.reduce((a, p) => a + p.signs.length, 0);
+    const unsure = poles.reduce((a, p) => a + p.signs.filter(s => !s.rule.confident).length, 0);
+    statusEl.textContent = `${poles.length.toLocaleString("fr-CA")} poteaux, ${nSigns.toLocaleString("fr-CA")} panneaux` +
+      (unsure ? ` (${unsure} à lecture incertaine)` : "") + ".";
+    const pts = poles.map(p => [p.lat, p.lon]);
+    if (pts.length) {
+      map.fitBounds(L.latLngBounds(pts), { padding: [20, 20], animate: false });
+      if (map.getZoom() < 13) map.setView(ARRONDISSEMENT.centre, 14, { animate: false });
+    }
+    render();
+  })
+  .catch(err => {
+    statusEl.classList.add("err");
+    statusEl.textContent = "Impossible de charger les données de la Ville (" + err.message + "). Réessayez plus tard.";
+  });
+
+// Exposed for testing
+window.__parking = { parseSign, ruleActive, poleStatus, describeRule };
+</script>
+</body>
+</html>
