@@ -402,6 +402,43 @@ const HATCH = (() => {
   return document.createElement("canvas").getContext("2d").createPattern(c, "repeat");
 })();
 
+/* Poteau en « tarte » : une part par panneau, couleur de sa règle au moment choisi, hachures si vignette */
+const PieMarker = L.CircleMarker.extend({
+  _updatePath() {
+    const r = this._renderer, ctx = r && r._ctx;
+    if (!ctx || !r._drawing || this._empty()) return;
+    const p = this._point, rad = Math.max(Math.round(this._radius), 1), parts = this.options.parts, n = parts.length;
+    parts.forEach((part, i) => {
+      const a0 = -Math.PI / 2 + (2 * Math.PI * i) / n, a1 = a0 + (2 * Math.PI) / n;
+      ctx.beginPath();
+      if (n > 1) ctx.moveTo(p.x, p.y);
+      ctx.arc(p.x, p.y, rad, a0, a1);
+      ctx.closePath();
+      ctx.globalAlpha = 0.92; ctx.fillStyle = part.color; ctx.fill("evenodd");
+      if (part.hatch) { ctx.globalAlpha = 1; ctx.fillStyle = HATCH; ctx.fill("evenodd"); }
+    });
+    ctx.globalAlpha = 1;
+    if (n > 1 && rad >= 4) {
+      ctx.beginPath();
+      for (let i = 0; i < n; i++) {
+        const a = -Math.PI / 2 + (2 * Math.PI * i) / n;
+        ctx.moveTo(p.x, p.y); ctx.lineTo(p.x + rad * Math.cos(a), p.y + rad * Math.sin(a));
+      }
+      ctx.strokeStyle = "rgba(255,255,255,.9)"; ctx.lineWidth = 1; ctx.stroke();
+    }
+    ctx.beginPath(); ctx.arc(p.x, p.y, rad, 0, 2 * Math.PI);
+    ctx.strokeStyle = "rgba(0,0,0,.55)"; ctx.lineWidth = 1; ctx.stroke();
+  },
+});
+function signParts(p, d, colors) {
+  return p.signs.map(s => {
+    const r = s.rule;
+    const cat = r.type === "info" ? null : ruleActive(r, d) ? r.type : "permis";
+    return { color: cat ? colors[cat] : (colors.info ??= colorInfo()), hatch: !!r.vignette };
+  });
+}
+const colorInfo = () => cssVar("--unknown");
+
 const cssVar = n => getComputedStyle(document.documentElement).getPropertyValue(n).trim();
 const colorOf = cat => cssVar(CATS[cat].color.slice(4, -1));
 
@@ -426,6 +463,9 @@ function buildLegend(counts = {}) {
       <span class="dot" style="background:${c.color}"></span>${c.label}<span class="n">${fmt(k)}</span></label>`;
     legendEl.appendChild(li);
   }
+  const li0 = document.createElement("li");
+  li0.innerHTML = `<span class="legend-row"><span class="dot" style="background:conic-gradient(var(--ban) 0 33%, var(--ok) 0 66%, var(--reserve) 0)"></span>Poteau à plusieurs panneaux : une part par panneau (gris : information)</span>`;
+  legendEl.appendChild(li0);
   const li = document.createElement("li");
   li.innerHTML = `<span class="legend-row"><span class="dot hatch"></span>Hachures : zone à vignette de résident (S3R)</span>`;
   legendEl.appendChild(li);
@@ -663,14 +703,9 @@ function render() {
   if (showPoles) for (const p of poles) {
     const st = poleStatus(p, d);
     if (!visible[st]) continue;
-    const m = L.circleMarker([p.lat, p.lon], {
-      renderer, radius: Math.max(2, radiusFor(z) - 2), weight: 1, color: "rgba(0,0,0,.5)", fillColor: colors[st], fillOpacity: 0.9,
-    });
+    const m = new PieMarker([p.lat, p.lon], { renderer, radius: z >= 18 ? radiusFor(z) : Math.max(2, radiusFor(z) - 2), parts: signParts(p, d, colors) });
     m.on("click", () => m.bindPopup(popupHtml(p, currentDate()), { maxWidth: 320 }).openPopup());
     m.addTo(map); markers.push(m);
-    if (p.vignette) markers.push(L.circleMarker([p.lat, p.lon], {
-      renderer, radius: Math.max(2, radiusFor(z) - 2), stroke: false, fillColor: HATCH, fillOpacity: 1, interactive: false,
-    }).addTo(map));
   }
   buildLegend(km);
 }
