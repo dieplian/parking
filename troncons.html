@@ -100,7 +100,7 @@
     <ul class="legend" id="legend"></ul>
     <label class="opt"><input type="checkbox" id="showPoles" checked> Afficher les poteaux</label>
     <div class="status" id="status">Chargement des panneaux…</div>
-    <div class="note">Chaque ligne relie un panneau qui ouvre une zone (flèche vers l'avant) au panneau identique qui la ferme (flèche vers l'arrière), le long d'un seul côté de rue. Les lignes s'arrêtent avant chaque intersection. Leur couleur indique la règle la plus restrictive en vigueur au moment choisi. Les poteaux sans paire restent des points. Sans panneau, le stationnement est généralement permis. En cas de doute, la signalisation sur place a toujours priorité.</div>
+    <div class="note">Chaque ligne relie un panneau qui ouvre une zone (flèche vers l'avant) au panneau identique qui la ferme (flèche vers l'arrière), en passant par ses poteaux, le long d'un seul côté de rue. Quand plusieurs règles couvrent le même trottoir, leurs lignes sont placées côte à côte. Les lignes s'arrêtent avant chaque intersection. Chaque ligne prend la couleur de sa propre règle au moment choisi. Les poteaux sans paire restent des points. Sans panneau, le stationnement est généralement permis. En cas de doute, la signalisation sur place a toujours priorité.</div>
   </div>
 </section>
 
@@ -435,98 +435,123 @@ function radiusFor(z) { return z <= 12 ? 2 : z === 13 ? 3 : z === 14 ? 4 : z ===
 map.on("zoomend", () => { const r = radiusFor(map.getZoom()); markers.forEach(m => m.setRadius(r)); });
 
 /* ------------------------------------------------------------------ */
-/* Tronçons : relier début (flèche 3) et fin (flèche 2) d'une même règle */
+/* Tronçons : une ligne par panneau, du début (flèche 3) à la fin (flèche 2) */
 /* ------------------------------------------------------------------ */
 let cotes = [], troncons = [], lines = [], showPoles = true;
-const toM = (lat, lon) => [(lon + 73.65) * 111320 * Math.cos(45.55 * Math.PI / 180), (lat - 45.55) * 110574];
+const KX = 111320 * Math.cos(45.55 * Math.PI / 180), KY = 110574;
+const toM = (lat, lon) => [(lon + 73.65) * KX, (lat - 45.55) * KY];
+const toLL = (x, y) => [y / KY + 45.55, x / KX - 73.65];
+
+/** Projects a point (meters) on a side: distance along it and signed offset (left of the line = positive). */
+function projectOn(c, q) {
+  let best = null;
+  for (let i = 0; i < c.xy.length - 1; i++) {
+    const [x1, y1] = c.xy[i], [x2, y2] = c.xy[i + 1], dx = x2 - x1, dy = y2 - y1, L2 = dx * dx + dy * dy || 1e-9;
+    const t = Math.max(0, Math.min(1, ((q[0] - x1) * dx + (q[1] - y1) * dy) / L2));
+    const px = x1 + t * dx, py = y1 + t * dy, d = Math.hypot(q[0] - px, q[1] - py);
+    if (!best || d < best.d) {
+      const L = Math.sqrt(L2), side = Math.sign(dx * (q[1] - y1) - dy * (q[0] - x1)) || 1;
+      best = { d, along: c.cum[i] + t * L, off: side * d };
+    }
+  }
+  return best;
+}
 
 function prepareCotes(data) {
   cotes = data.cotes.map(c => {
-    const cum = [0];
-    for (let i = 1; i < c.c.length; i++) {
-      const [x1, y1] = toM(...c.c[i - 1]), [x2, y2] = toM(...c.c[i]);
-      cum.push(cum[i - 1] + Math.hypot(x2 - x1, y2 - y1));
-    }
-    return { id: c.id, nom: c.nom, c: c.c, cum, poles: [] };
+    const xy = c.c.map(([la, lo]) => toM(la, lo)), cum = [0];
+    for (let i = 1; i < xy.length; i++) cum.push(cum[i - 1] + Math.hypot(xy[i][0] - xy[i - 1][0], xy[i][1] - xy[i - 1][1]));
+    return { id: c.id, nom: c.nom, xy, cum, poles: [], street: -1 };
   });
   for (const p of poles) {
     const s = data.poteaux[p.id];
     if (!s) continue;
-    p.along = s[1];
-    cotes[s[0]].poles.push(p);
+    const c = cotes[s[0]], pr = projectOn(c, toM(p.lat, p.lon));
+    p.along = pr.along; p.off = pr.off;
+    c.poles.push(p);
+  }
+  // The street is on the opposite side from the sidewalk where the poles stand.
+  for (const c of cotes) {
+    const offs = c.poles.map(p => p.off).sort((a, b) => a - b);
+    c.street = offs.length && offs[offs.length >> 1] > 0 ? -1 : 1;
   }
 }
 
-/** Builds the zones: for each side and each sign text, a forward arrow opens, a backward arrow closes. */
+/** One zone per sign: forward arrow opens it, the same sign with a backward arrow closes it. */
 function buildTroncons() {
   troncons = [];
   for (const [ci, c] of cotes.entries()) {
     c.poles.sort((a, b) => a.along - b.along);
     const byText = new Map();
     for (const p of c.poles) for (const s of p.signs) {
-      if (["info"].includes(s.rule.type)) continue;
+      if (s.rule.type === "info") continue;
       if (!byText.has(s.rule.raw)) byText.set(s.rule.raw, []);
       byText.get(s.rule.raw).push({ p, arrow: s.arrow, rule: s.rule });
     }
     const zones = [];
     for (const list of byText.values()) {
-      let open = null;
+      let open = null, mids = [];
       for (const e of list) {
-        if (e.arrow === "3") open = e;
+        if (e.arrow === "3") { open = e; mids = []; }
         else if (e.arrow === "2" && open && e.p.along > open.p.along) {
-          zones.push({ from: open.p.along, to: e.p.along, rule: e.rule, poles: [open.p.id, e.p.id] });
-          open = null;
-        }
+          const pts = [open.p, ...mids, e.p].map(p => ({ along: p.along, off: p.off, id: p.id }));
+          zones.push({ cote: ci, from: open.p.along, to: e.p.along, rule: e.rule, pts });
+          open = null; mids = [];
+        } else if (open && e.p !== open.p) mids.push(e.p);
       }
     }
-    if (!zones.length) continue;
-    // split the curb into pieces where the set of rules is constant
-    const cuts = [...new Set(zones.flatMap(z => [z.from, z.to]))].sort((a, b) => a - b);
-    for (let i = 0; i < cuts.length - 1; i++) {
-      const a = cuts[i], b = cuts[i + 1];
-      if (b - a < 0.5) continue;
-      const rules = zones.filter(z => z.from <= a && z.to >= b).map(z => z.rule);
-      if (rules.length) troncons.push({ cote: ci, from: a, to: b, rules });
+    // lanes: overlapping zones on the same curb get side-by-side lanes
+    zones.sort((a, b) => a.from - b.from || (b.to - b.from) - (a.to - a.from));
+    const laneEnd = [];
+    for (const z of zones) {
+      let k = laneEnd.findIndex(end => end <= z.from + 0.5);
+      if (k < 0) { k = laneEnd.length; laneEnd.push(0); }
+      laneEnd[k] = z.to; z.lane = k;
     }
+    troncons.push(...zones);
   }
 }
 
-function sliceLine(c, a, b) {
+/** Geometry of a zone: follows the curb, passes through its poles, shifted toward the street for lanes > 0. */
+function zoneLatLngs(z, laneShift) {
+  const c = cotes[z.cote];
+  const offAt = a => {
+    const P = z.pts;
+    if (a <= P[0].along) return P[0].off;
+    for (let i = 1; i < P.length; i++) if (a <= P[i].along) {
+      const t = (a - P[i - 1].along) / ((P[i].along - P[i - 1].along) || 1);
+      return P[i - 1].off + t * (P[i].off - P[i - 1].off);
+    }
+    return P[P.length - 1].off;
+  };
+  const samples = [z.from, ...c.cum.filter(m => m > z.from && m < z.to), ...z.pts.map(p => p.along), z.to]
+    .filter(m => m >= z.from && m <= z.to).sort((a, b) => a - b);
   const out = [];
-  const at = m => {
+  let last = -1;
+  for (const m of samples) {
+    if (m - last < 0.05) continue;
+    last = m;
     let i = 1;
     while (i < c.cum.length - 1 && c.cum[i] < m) i++;
-    const t = (m - c.cum[i - 1]) / ((c.cum[i] - c.cum[i - 1]) || 1);
-    const [la1, lo1] = c.c[i - 1], [la2, lo2] = c.c[i];
-    return [la1 + (la2 - la1) * t, lo1 + (lo2 - lo1) * t];
-  };
-  out.push(at(a));
-  for (let i = 0; i < c.cum.length; i++) if (c.cum[i] > a && c.cum[i] < b) out.push(c.c[i]);
-  out.push(at(b));
+    const [x1, y1] = c.xy[i - 1], [x2, y2] = c.xy[i], L = Math.hypot(x2 - x1, y2 - y1) || 1e-9;
+    const t = (m - c.cum[i - 1]) / L, nx = -(y2 - y1) / L, ny = (x2 - x1) / L; // left normal
+    const off = offAt(m) + c.street * z.lane * laneShift;
+    out.push(toLL(x1 + t * (x2 - x1) + nx * off, y1 + t * (y2 - y1) + ny * off));
+  }
   return out;
 }
 
-function tronconStatus(t, d) {
-  let best = "permis";
-  for (const r of t.rules) {
-    if (!ruleActive(r, d)) continue;
-    if (CATS[r.type] && CATS[r.type].rank > CATS[best].rank) best = r.type;
-  }
-  return best;
-}
-
-function tronconPopup(t, d) {
-  const c = cotes[t.cote], st = tronconStatus(t, d);
-  const rules = t.rules.map(r => {
-    const on = ruleActive(r, d), when = describeRule(r);
-    return `<div class="pp-sign ${on ? "active" : ""}"><div class="raw">${escapeHtml(r.raw)}</div>
-      <div class="meta">${on ? "<b>● En vigueur</b>" : "○ Pas en vigueur"} · ${escapeHtml(r.label)}${when ? " · " + escapeHtml(when) : ""}</div></div>`;
-  }).join("");
+function zonePopup(z, d) {
+  const c = cotes[z.cote], r = z.rule, on = ruleActive(r, d), when = describeRule(r);
+  const st = on ? r.type : "permis";
   return `<div class="pp-title"><span class="dot" style="background:${CATS[st].color}"></span>${CATS[st].label}</div>
-    <div class="meta" style="color:var(--muted);font-size:12px;margin-bottom:4px">${escapeHtml(c.nom)} · ${Math.round(t.to - t.from)} m · ${d.toLocaleString("fr-CA", { dateStyle: "medium", timeStyle: "short" })}</div>${rules}`;
+    <div class="meta" style="color:var(--muted);font-size:12px;margin-bottom:4px">${escapeHtml(c.nom)} · ${Math.round(z.to - z.from)} m · poteaux ${z.pts.map(p => escapeHtml(p.id)).join(" → ")}</div>
+    <div class="pp-sign ${on ? "active" : ""}"><div class="raw">${escapeHtml(r.raw)}</div>
+    <div class="meta">${on ? "<b>● En vigueur</b>" : "○ Pas en vigueur"} · ${escapeHtml(r.label)}${when ? " · " + escapeHtml(when) : ""}</div></div>`;
 }
 
-function lineWeight(z) { return z <= 13 ? 2 : z === 14 ? 3 : z === 15 ? 4 : 6; }
+function lineWeight(z) { return z <= 13 ? 2 : z === 14 ? 2 : z === 15 ? 3 : z === 16 ? 4 : 5; }
+const metersPerPx = () => 156543.03 * Math.cos(45.55 * Math.PI / 180) / 2 ** map.getZoom();
 
 function render() {
   const d = currentDate();
@@ -534,13 +559,13 @@ function render() {
   markers.forEach(m => m.remove()); markers = [];
   lines.forEach(l => l.remove()); lines = [];
   const colors = Object.fromEntries(Object.keys(CATS).map(k => [k, colorOf(k)]));
-  const z = map.getZoom();
+  const z = map.getZoom(), w = lineWeight(z), shift = (w + 1.5) * metersPerPx();
   for (const t of troncons) {
-    const st = tronconStatus(t, d);
+    const st = ruleActive(t.rule, d) ? t.rule.type : "permis";
     km[st] += t.to - t.from;
     if (!visible[st]) continue;
-    const l = L.polyline(sliceLine(cotes[t.cote], t.from, t.to), { renderer, color: colors[st], weight: lineWeight(z), opacity: 0.95, lineCap: "butt" });
-    l.on("click", e => L.popup({ maxWidth: 320 }).setLatLng(e.latlng).setContent(tronconPopup(t, currentDate())).openOn(map));
+    const l = L.polyline(zoneLatLngs(t, shift), { renderer, color: colors[st], weight: w, opacity: 0.95, lineCap: "round" });
+    l.on("click", e => L.popup({ maxWidth: 320 }).setLatLng(e.latlng).setContent(zonePopup(t, currentDate())).openOn(map));
     l.addTo(map); lines.push(l);
   }
   if (showPoles) for (const p of poles) {
@@ -554,7 +579,7 @@ function render() {
   }
   buildLegend(km);
 }
-map.on("zoomend", () => { const w = lineWeight(map.getZoom()); lines.forEach(l => l.setStyle({ weight: w })); });
+map.on("zoomend", () => { if (troncons.length) render(); });
 document.getElementById("showPoles").addEventListener("change", e => { showPoles = e.target.checked; render(); });
 
 whenInput.value = toLocalInput(new Date());
