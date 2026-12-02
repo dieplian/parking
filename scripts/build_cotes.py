@@ -2,7 +2,9 @@
 
 Produit data/cotes-ahuntsic.json, lu par troncons.html :
   {"cotes": [{"id": COTE_RUE_ID, "nom": "...", "c": [[lat, lon], ...],
-              "r": [[debut_m, fin_m], ...]}, ...],   # entrées de ruelles le long du côté
+              "r": [[debut_m, fin_m], ...],    # entrées de ruelles le long du côté
+              "m": [[debut_m, fin_m], ...]}, ...],   # marges de 5 m aux intersections
+   "marges": [[[lat, lon], ...], ...],   # marges de 5 m des côtés sans poteau
    "poteaux": {"POTEAU_ID_POT": [index_du_cote, distance_le_long_du_cote_en_m], ...}}
 
 Les côtés de rue de la Géobase double vont d'une intersection à l'autre et
@@ -13,6 +15,10 @@ Les entrées de ruelles viennent du jeu « Condition des ruelles » (polygones,
 inspection 2019, en MTM zone 8). La conversion MTM -> GPS est ajustée sur les
 poteaux de signalisation, qui ont les deux systèmes (erreur ~ 5 cm).
 
+Les marges de 5 m (Code de la sécurité routière, art. 386) sont mesurées à
+partir du contour réel des intersections (Base de données des actifs de
+voirie, « Intersection »), le long de chaque côté de rue.
+
 Usage : python3 scripts/build_cotes.py   (bibliothèque standard seulement)
 """
 import csv
@@ -22,6 +28,7 @@ import math
 import os
 import urllib.parse
 import urllib.request
+import zipfile
 from collections import defaultdict
 
 ARROND = "Ahuntsic - Cartierville"
@@ -33,6 +40,9 @@ RUELLES = ("https://donnees.montreal.ca/dataset/647d5c48-17d1-41c8-957e-4af4eab3
            "resource/1c29747e-4960-446a-8ecc-087ab0cbdab2/download/condition-ruelles-2019.geojson")
 RUELLE_MAX_M = 12.0   # distance max entre la bouche d'une ruelle et le côté de rue
 RUELLE_MAX_LARG = 30.0
+INTERSECTIONS = ("https://donnees.montreal.ca/dataset/a2810949-7335-49e2-84af-1c5da4ff6342/"
+                 "resource/e24cf81c-771f-45a4-a84e-8b1828153789/download/voi_intersection_s_n12_geojson.zip")
+MARGE_M = 5.0
 MAX_SNAP_M = 12.0     # au-delà, le poteau reste un simple point
 SIMPLIFY_M = 0.5      # tolérance de simplification des lignes
 OUT = os.path.join(os.path.dirname(__file__), "..", "data", "cotes-ahuntsic.json")
@@ -220,13 +230,98 @@ def main():
                 mouths[si].append((round(a, 1), round(b, 1)))
     print(f"{n_alleys} ruelles, {sum(len(v) for v in mouths.values())} entrées de ruelle sur un côté de rue")
 
+    # 5 m margins: parts of each curb line within 5 m of an intersection polygon (outside it)
+    with zipfile.ZipFile(io.BytesIO(get(INTERSECTIONS))) as zf:
+        name = next(n for n in zf.namelist() if n.lower().endswith("json"))
+        inter_feats = json.loads(zf.read(name))["features"]
+    polys = []
+    for f in inter_feats:
+        if "Ahuntsic" not in (f["properties"].get("PROPRIETAIRE_REF") or "") or not f["geometry"]:
+            continue
+        rings = f["geometry"]["coordinates"] if f["geometry"]["type"] == "Polygon" else [r[0] for r in f["geometry"]["coordinates"]]
+        P = [to_xy(c[0], c[1]) for c in rings[0]]
+        polys.append((P, min(x for x, _ in P), min(y for _, y in P), max(x for x, _ in P), max(y for _, y in P)))
+    print(f"{len(polys)} intersections")
+
+    def inside(q, P):
+        n = False
+        for (x1, y1), (x2, y2) in zip(P, P[1:] + P[:1]):
+            if (y1 > q[1]) != (y2 > q[1]) and q[0] < x1 + (q[1] - y1) * (x2 - x1) / (y2 - y1):
+                n = not n
+        return n
+
+    def dist_poly(q, P):
+        if inside(q, P):
+            return 0.0
+        return min(project(q, a, b)[0] for a, b in zip(P, P[1:] + P[:1]))
+
+    def point_at(s, m):
+        i = 1
+        while i < len(s["cum"]) - 1 and s["cum"][i] < m:
+            i += 1
+        (x1, y1), (x2, y2) = s["pts"][i - 1], s["pts"][i]
+        L = (s["cum"][i] - s["cum"][i - 1]) or 1e-9
+        t = (m - s["cum"][i - 1]) / L
+        return (x1 + t * (x2 - x1), y1 + t * (y2 - y1))
+
+    PG = 60
+    pgrid = defaultdict(list)
+    for k, (P, x0, y0, x1, y1) in enumerate(polys):
+        for gx in range(int((x0 - 6) // PG), int((x1 + 6) // PG) + 1):
+            for gy in range(int((y0 - 6) // PG), int((y1 + 6) // PG) + 1):
+                pgrid[(gx, gy)].append(k)
+    margins = defaultdict(list)
+    STEP = 0.5
+    for si, s in enumerate(sides):
+        xs = [x for x, _ in s["pts"]]
+        ys = [y for _, y in s["pts"]]
+        cand = {k for gx in range(int(min(xs) // PG), int(max(xs) // PG) + 1)
+                for gy in range(int(min(ys) // PG), int(max(ys) // PG) + 1) for k in pgrid.get((gx, gy), ())}
+        total = s["cum"][-1]
+        flags = {}
+        for k in cand:
+            P, x0, y0, x1, y1 = polys[k]
+            if max(xs) < x0 - 6 or min(xs) > x1 + 6 or max(ys) < y0 - 6 or min(ys) > y1 + 6:
+                continue
+            al = []
+            for v in P:
+                d = None
+                for i in range(len(s["pts"]) - 1):
+                    dd, t = project(v, s["pts"][i], s["pts"][i + 1])
+                    if d is None or dd < d[0]:
+                        d = (dd, s["cum"][i] + t * (s["cum"][i + 1] - s["cum"][i]))
+                al.append(d[1])
+            a0, a1 = max(0.0, min(al) - MARGE_M - 1), min(total, max(al) + MARGE_M + 1)
+            m = a0
+            while m <= a1:
+                key = round(m / STEP)
+                if flags.get(key) != "in":
+                    d = dist_poly(point_at(s, m), P)
+                    if d == 0:
+                        flags[key] = "in"
+                    elif d <= MARGE_M:
+                        flags[key] = "near"
+                m += STEP
+        run = None
+        for key in sorted(flags) + [None]:
+            if key is not None and flags[key] == "near" and run and key == run[1] + 1:
+                run[1] = key
+                continue
+            if run and (run[1] - run[0]) * STEP >= 0.5:
+                margins[si].append((round(run[0] * STEP, 1), round(min(total, run[1] * STEP), 1)))
+            run = [key, key] if key is not None and flags[key] == "near" else None
+    print(f"{sum(len(v) for v in margins.values())} marges de {MARGE_M:g} m")
+
     used = sorted({si for si, _ in snapped.values()})
     remap = {si: k for k, si in enumerate(used)}
     out = {
         "source": "Géobase double + Signalisation (stationnement sur rue), Ville de Montréal",
         "cotes": [{"id": sides[si]["id"], "nom": sides[si]["nom"],
                    "c": [[round(v, 6) for v in to_ll(*pt)] for pt in sides[si]["pts"]],
-                   **({"r": sorted(mouths[si])} if mouths.get(si) else {})} for si in used],
+                   **({"r": sorted(mouths[si])} if mouths.get(si) else {}),
+                   **({"m": margins[si]} if margins.get(si) else {})} for si in used],
+        "marges": [[[round(v, 6) for v in to_ll(*point_at(sides[si], m))] for m in sorted({a, b, *[c for c in sides[si]["cum"] if a < c < b]})]
+                   for si in sorted(margins) if si not in set(used) for a, b in margins[si]],
         "poteaux": {pid: [remap[si], round(a, 1)] for pid, (si, a) in snapped.items()},
     }
     os.makedirs(os.path.dirname(OUT), exist_ok=True)
