@@ -3,8 +3,9 @@
 Produit data/cotes-ahuntsic.json, lu par troncons.html :
   {"cotes": [{"id": COTE_RUE_ID, "nom": "...", "c": [[lat, lon], ...],
               "r": [[debut_m, fin_m], ...],    # entrées de ruelles le long du côté
-              "m": [[debut_m, fin_m], ...]}, ...],   # marges de 5 m aux intersections
-   "marges": [[[lat, lon], ...], ...],   # marges de 5 m des côtés sans poteau
+              "m": [[debut_m, fin_m, type], ...]}, ...],   # marges de 5 m ("i" intersection, "b" borne)
+   "marges": [[type, [[lat, lon], ...]], ...],   # marges de 5 m des côtés sans poteau
+   "bornes": [[lat, lon], ...]}                  # bornes d'incendie
    "poteaux": {"POTEAU_ID_POT": [index_du_cote, distance_le_long_du_cote_en_m], ...}}
 
 Les côtés de rue de la Géobase double vont d'une intersection à l'autre et
@@ -42,6 +43,8 @@ RUELLE_MAX_M = 12.0   # distance max entre la bouche d'une ruelle et le côté d
 RUELLE_MAX_LARG = 30.0
 INTERSECTIONS = ("https://donnees.montreal.ca/dataset/a2810949-7335-49e2-84af-1c5da4ff6342/"
                  "resource/e24cf81c-771f-45a4-a84e-8b1828153789/download/voi_intersection_s_n12_geojson.zip")
+BORNES = ("https://donnees.montreal.ca/dataset/cb4de65e-138b-4936-9d5c-2d9a0bc9b4ce/"
+          "resource/75d2f1e2-b88d-4784-87df-5e7fc1e491a9/download/aqu_borneincendie_p.csv")
 MARGE_M = 5.0
 MAX_SNAP_M = 12.0     # au-delà, le poteau reste un simple point
 SIMPLIFY_M = 0.5      # tolérance de simplification des lignes
@@ -308,11 +311,43 @@ def main():
                 run[1] = key
                 continue
             if run and (run[1] - run[0]) * STEP >= 0.5:
-                margins[si].append((round(run[0] * STEP, 1), round(min(total, run[1] * STEP), 1)))
+                margins[si].append((round(run[0] * STEP, 1), round(min(total, run[1] * STEP), 1), "i"))
             run = [key, key] if key is not None and flags[key] == "near" else None
-    print(f"{sum(len(v) for v in margins.values())} marges de {MARGE_M:g} m")
+    print(f"{sum(len(v) for v in margins.values())} marges de {MARGE_M:g} m aux intersections")
+
+    # Fire hydrants near the borough's intersections, with 5 m on each side along the curb
+    bornes = []
+    for r in csv.DictReader(io.StringIO(get(BORNES).decode("utf-8-sig"))):
+        if r.get("STATUT_ACTIF") != "EXISTANT":
+            continue
+        try:
+            lat, lon = float(r["LATITUDE"]), float(r["LONGITUDE"])
+        except (TypeError, ValueError):
+            continue
+        q = to_xy(lon, lat)
+        if not (bb[0] <= q[0] <= bb[2] and bb[1] <= q[1] <= bb[3]):
+            continue
+        gx, gy = int(q[0] // PG), int(q[1] // PG)
+        near_ac = any(math.dist(q, ((polys[k][1] + polys[k][3]) / 2, (polys[k][2] + polys[k][4]) / 2)) < 150
+                      for ix in range(gx - 2, gx + 3) for iy in range(gy - 2, gy + 3) for k in pgrid.get((ix, iy), ()))
+        if not near_ac:
+            continue
+        bornes.append([round(lat, 6), round(lon, 6)])
+        best = None
+        for ix in range(int(q[0] // G) - 1, int(q[0] // G) + 2):
+            for iy in range(int(q[1] // G) - 1, int(q[1] // G) + 2):
+                for si, i in grid.get((ix, iy), ()):
+                    sd = sides[si]
+                    d, t = project(q, sd["pts"][i], sd["pts"][i + 1])
+                    if best is None or d < best[0]:
+                        best = (d, si, sd["cum"][i] + t * (sd["cum"][i + 1] - sd["cum"][i]))
+        if best and best[0] <= MAX_SNAP_M:
+            d, si, a = best
+            margins[si].append((round(max(0.0, a - MARGE_M), 1), round(min(sides[si]["cum"][-1], a + MARGE_M), 1), "b"))
+    print(f"{len(bornes)} bornes d'incendie")
 
     used = sorted({si for si, _ in snapped.values()})
+    used_set = set(used)
     remap = {si: k for k, si in enumerate(used)}
     out = {
         "source": "Géobase double + Signalisation (stationnement sur rue), Ville de Montréal",
@@ -320,8 +355,9 @@ def main():
                    "c": [[round(v, 6) for v in to_ll(*pt)] for pt in sides[si]["pts"]],
                    **({"r": sorted(mouths[si])} if mouths.get(si) else {}),
                    **({"m": margins[si]} if margins.get(si) else {})} for si in used],
-        "marges": [[[round(v, 6) for v in to_ll(*point_at(sides[si], m))] for m in sorted({a, b, *[c for c in sides[si]["cum"] if a < c < b]})]
-                   for si in sorted(margins) if si not in set(used) for a, b in margins[si]],
+        "marges": [[t, [[round(v, 6) for v in to_ll(*point_at(sides[si], m))] for m in sorted({a, b, *[c for c in sides[si]["cum"] if a < c < b]})]]
+                   for si in sorted(margins) if si not in used_set for a, b, t in margins[si]],
+        "bornes": bornes,
         "poteaux": {pid: [remap[si], round(a, 1)] for pid, (si, a) in snapped.items()},
     }
     os.makedirs(os.path.dirname(OUT), exist_ok=True)

@@ -60,6 +60,9 @@
   .legend label { display: flex; align-items: center; gap: 8px; cursor: pointer; font-size: 14px; }
   .legend .n { margin-left: auto; color: var(--muted); font-variant-numeric: tabular-nums; font-size: 12.5px; }
   .legend-row { display: flex; align-items: center; gap: 8px; font-size: 14px; padding-left: 21px; }
+  .borne { background: none; border: 0; filter: drop-shadow(0 0 1px rgba(0,0,0,.6)); }
+  .borne-leg { display: inline-flex; width: 12px; justify-content: center; margin-left: -2px; }
+  .borne-leg svg, .pp-title svg { width: 12px; height: 15px; flex: none; }
   .dot.hatch { background: repeating-linear-gradient(135deg, #7d8691 0 2px, rgba(230,230,230,.9) 2px 4px); }
   .dot { width: 12px; height: 12px; border-radius: 50%; flex: none; border: 1.5px solid rgba(0,0,0,.25); }
   .opt { display: flex; gap: 8px; align-items: center; margin-top: 8px; font-size: 14px; cursor: pointer; }
@@ -102,7 +105,7 @@
     <ul class="legend" id="legend"></ul>
     <label class="opt"><input type="checkbox" id="showPoles" checked> Afficher les poteaux</label>
     <div class="status" id="status">Chargement des panneaux…</div>
-    <div class="note">Chaque ligne relie un panneau qui ouvre une zone (flèche vers l'avant) au panneau identique qui la ferme (flèche vers l'arrière), en passant par ses poteaux, le long d'un seul côté de rue. Quand plusieurs règles couvrent le même trottoir, leurs lignes sont placées côte à côte. Les lignes sont coupées à l'entrée des ruelles et à 5 m des intersections. Ces 5 m, interdits même sans panneau (C.s.r., art. 386), sont en moutarde. Chaque ligne prend la couleur de sa propre règle au moment choisi. Les poteaux sans paire restent des points. Sans panneau, le stationnement est généralement permis. En cas de doute, la signalisation sur place a toujours priorité.</div>
+    <div class="note">Chaque ligne relie un panneau qui ouvre une zone (flèche vers l'avant) au panneau identique qui la ferme (flèche vers l'arrière), en passant par ses poteaux, le long d'un seul côté de rue. Quand plusieurs règles couvrent le même trottoir, leurs lignes sont placées côte à côte. Les lignes sont coupées à l'entrée des ruelles et à 5 m des intersections. Ces 5 m, interdits même sans panneau (C.s.r., art. 386), sont en moutarde, tout comme les 5 m de chaque côté des bornes d'incendie. Chaque ligne prend la couleur de sa propre règle au moment choisi. Les poteaux sans paire restent des points. Sans panneau, le stationnement est généralement permis. En cas de doute, la signalisation sur place a toujours priorité.</div>
   </div>
 </section>
 
@@ -427,8 +430,11 @@ function buildLegend(counts = {}) {
   li.innerHTML = `<span class="legend-row"><span class="dot hatch"></span>Hachures : zone à vignette de résident (S3R)</span>`;
   legendEl.appendChild(li);
   const li2 = document.createElement("li");
-  li2.innerHTML = `<span class="legend-row"><span class="dot" style="background:${MOUTARDE};border-radius:2px"></span>Marge de 5 m aux intersections (interdit)</span>`;
+  li2.innerHTML = `<span class="legend-row"><span class="dot" style="background:${MOUTARDE};border-radius:2px"></span>Marge de 5 m : intersection ou borne (interdit)</span>`;
   legendEl.appendChild(li2);
+  const li3 = document.createElement("li");
+  li3.innerHTML = `<span class="legend-row"><span class="borne-leg">${BORNE_SVG}</span>Borne d'incendie (visible en zoomant)</span>`;
+  legendEl.appendChild(li3);
 }
 legendEl.addEventListener("change", e => {
   const k = e.target.dataset.k; if (!k) return;
@@ -459,6 +465,21 @@ map.on("zoomend", () => { const r = radiusFor(map.getZoom()); markers.forEach(m 
 /* ------------------------------------------------------------------ */
 let cotes = [], troncons = [], lines = [], showPoles = true, margesLibres = [];
 const MOUTARDE = "rgba(201, 160, 40, 0.6)";
+const BORNE_SVG = `<svg viewBox="0 0 16 20" width="16" height="20" aria-hidden="true">
+  <path d="M4 7a4 4 0 0 1 8 0z" fill="#d4282f" stroke="#fff" stroke-width="1.2"/>
+  <rect x="6.6" y="1" width="2.8" height="2.4" rx="0.6" fill="#d4282f" stroke="#fff" stroke-width="1"/>
+  <rect x="1" y="9" width="14" height="3.6" rx="1" fill="#d4282f" stroke="#fff" stroke-width="1.2"/>
+  <rect x="4" y="6.6" width="8" height="10.4" rx="1" fill="#d4282f" stroke="#fff" stroke-width="1.2"/>
+  <rect x="2.6" y="16.4" width="10.8" height="2.6" rx="0.8" fill="#d4282f" stroke="#fff" stroke-width="1.2"/>
+  <circle cx="8" cy="10.8" r="1.4" fill="#fff"/></svg>`;
+const borneIcon = L.divIcon({ className: "borne", html: BORNE_SVG, iconSize: [16, 20], iconAnchor: [8, 10] });
+const bornesLayer = L.layerGroup();
+const BORNE_POPUP = `<div class="pp-title">${BORNE_SVG} Borne d'incendie</div>
+  <div class="meta" style="font-size:12.5px">Interdit de s'immobiliser à moins de 5 m d'une borne d'incendie (Code de la sécurité routière, art. 386). Les 5 m de chaque côté sont en moutarde.</div>`;
+function updateBornes() {
+  if (map.getZoom() >= 15) bornesLayer.addTo(map); else bornesLayer.remove();
+}
+map.on("zoomend", updateBornes);
 const KX = 111320 * Math.cos(45.55 * Math.PI / 180), KY = 110574;
 const toM = (lat, lon) => [(lon + 73.65) * KX, (lat - 45.55) * KY];
 const toLL = (x, y) => [y / KY + 45.55, x / KX - 73.65];
@@ -498,6 +519,12 @@ function prepareCotes(data) {
     c.offMed = offs.length ? offs[offs.length >> 1] : 0;
   }
   margesLibres = data.marges || [];
+  bornesLayer.clearLayers();
+  for (const [lat, lon] of data.bornes || []) {
+    L.marker([lat, lon], { icon: borneIcon, keyboard: false, title: "Borne d'incendie" })
+      .bindPopup(BORNE_POPUP, { maxWidth: 300 }).addTo(bornesLayer);
+  }
+  updateBornes();
 }
 
 /** One zone per sign: forward arrow opens it, the same sign with a backward arrow closes it. */
@@ -587,8 +614,12 @@ function sliceOffset(c, a, b, off) {
   }
   return out;
 }
-const MARGE_POPUP = `<div class="pp-title"><span class="dot" style="background:${MOUTARDE}"></span>Marge de 5 m à l'intersection</div>
-  <div class="meta" style="font-size:12.5px">Interdit de s'immobiliser à moins de 5 m d'une intersection, même sans panneau (Code de la sécurité routière, art. 386). Mesuré à partir du contour de l'intersection.</div>`;
+const MARGE_POPUP = {
+  i: `<div class="pp-title"><span class="dot" style="background:${MOUTARDE}"></span>Marge de 5 m à l'intersection</div>
+  <div class="meta" style="font-size:12.5px">Interdit de s'immobiliser à moins de 5 m d'une intersection, même sans panneau (Code de la sécurité routière, art. 386). Mesuré à partir du contour de l'intersection.</div>`,
+  b: `<div class="pp-title"><span class="dot" style="background:${MOUTARDE}"></span>Marge de 5 m autour d'une borne d'incendie</div>
+  <div class="meta" style="font-size:12.5px">Interdit de s'immobiliser à moins de 5 m d'une borne d'incendie, même sans panneau (Code de la sécurité routière, art. 386).</div>`,
+};
 
 function zonePopup(z, d) {
   const c = cotes[z.cote], r = z.rule, on = ruleActive(r, d), when = describeRule(r);
@@ -619,14 +650,14 @@ function render() {
     if (t.rule.vignette) lines.push(L.polyline(l.getLatLngs(), { renderer, color: HATCH, weight: w, opacity: 1, lineCap: "round", interactive: false }).addTo(map));
   }
   // 5 m margins at intersections (mustard), aligned with the poles on curbs that have some
-  for (const c of cotes) for (const [a, b] of c.marges) {
+  for (const c of cotes) for (const [a, b, t] of c.marges) {
     const l = L.polyline(sliceOffset(c, a, b, c.offMed), { renderer, color: MOUTARDE, weight: w, lineCap: "butt" });
-    l.on("click", e => L.popup({ maxWidth: 300 }).setLatLng(e.latlng).setContent(MARGE_POPUP).openOn(map));
+    l.on("click", e => L.popup({ maxWidth: 300 }).setLatLng(e.latlng).setContent(MARGE_POPUP[t] || MARGE_POPUP.i).openOn(map));
     l.addTo(map); lines.push(l);
   }
-  for (const ll of margesLibres) {
+  for (const [t, ll] of margesLibres) {
     const l = L.polyline(ll, { renderer, color: MOUTARDE, weight: w, lineCap: "butt" });
-    l.on("click", e => L.popup({ maxWidth: 300 }).setLatLng(e.latlng).setContent(MARGE_POPUP).openOn(map));
+    l.on("click", e => L.popup({ maxWidth: 300 }).setLatLng(e.latlng).setContent(MARGE_POPUP[t] || MARGE_POPUP.i).openOn(map));
     l.addTo(map); lines.push(l);
   }
   if (showPoles) for (const p of poles) {
