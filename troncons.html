@@ -105,7 +105,7 @@
     <ul class="legend" id="legend"></ul>
     <label class="opt"><input type="checkbox" id="showPoles" checked> Afficher les poteaux</label>
     <div class="status" id="status">Chargement des panneaux…</div>
-    <div class="note">Chaque ligne relie des poteaux qui portent le même panneau, sur le même côté de rue : d'une flèche vers l'avant à une flèche vers l'arrière, ou entre deux poteaux voisins sans flèche. Quand plusieurs règles couvrent le même trottoir, leurs lignes sont placées côte à côte. Les lignes sont coupées à l'entrée des ruelles et à 5 m des intersections. Ces 5 m, interdits même sans panneau (C.s.r., art. 386), sont en moutarde, tout comme les 5 m de chaque côté des bornes d'incendie. Chaque ligne prend la couleur de sa propre règle au moment choisi. Les poteaux sans paire restent des points. Sans panneau, le stationnement est généralement permis. En cas de doute, la signalisation sur place a toujours priorité.</div>
+    <div class="note">Chaque ligne relie des poteaux qui portent le même panneau, sur le même côté de rue : d'une flèche vers l'avant à une flèche vers l'arrière, ou entre deux poteaux voisins sans flèche. Un panneau sans flèche s'applique des deux côtés de son poteau : sa ligne continue jusqu'à la marge de 5 m, une ruelle ou le poteau suivant. Quand plusieurs règles couvrent le même trottoir, leurs lignes sont placées côte à côte. Les lignes sont coupées à l'entrée des ruelles et à 5 m des intersections. Ces 5 m, interdits même sans panneau (C.s.r., art. 386), sont en moutarde, tout comme les 5 m de chaque côté des bornes d'incendie. Chaque ligne prend la couleur de sa propre règle au moment choisi. Les poteaux sans paire restent des points. Sans panneau, le stationnement est généralement permis. En cas de doute, la signalisation sur place a toujours priorité.</div>
   </div>
 </section>
 
@@ -580,19 +580,17 @@ function buildTroncons() {
     }
     c.poles.forEach((p, i) => { p.idx = i; });
     const zones = [];
-    const FWD = new Set(["3", "0", "8"]), BACK = new Set(["2", "0", "8"]);
+    const FWD = new Set(["3", "0", "8"]), BACK = new Set(["2", "0", "8"]), NEUTRAL = new Set(["0", "8"]);
+    const barriers = [...c.ruelles, ...c.marges], end = c.cum[c.cum.length - 1];
+    const barrierBefore = m => Math.max(0, ...barriers.filter(([, y]) => y <= m + 0.01).map(([, y]) => y));
+    const barrierAfter = m => Math.min(end, ...barriers.filter(([x]) => x >= m - 0.01).map(([x]) => x));
     for (const list of byText.values()) {
       // Two successive poles with the same sign are joined when their arrows face each other or are neutral:
       //  - start (3) ... end (2): joined even with other poles in between (the zone announced by the arrows);
       //  - no arrow (0) or double arrow (8) on both: joined only if they are next to each other on the curb.
+      // chains of joined poles
+      const chains = [];
       let cur = null;
-      const close = () => {
-        if (cur && cur.pts.length > 1) {
-          const pts = cur.pts.map(p => ({ along: p.along, off: p.off, id: p.id }));
-          zones.push({ cote: ci, from: pts[0].along, to: pts[pts.length - 1].along, rule: cur.rule, pts, sansFleche: cur.neutral });
-        }
-        cur = null;
-      };
       for (let i = 1; i < list.length; i++) {
         const A = list[i - 1], B = list[i];
         if (B.p === A.p) continue;
@@ -600,12 +598,32 @@ function buildTroncons() {
         const neighbours = B.p.idx === A.p.idx + 1;
         const ok = FWD.has(A.arrow) && BACK.has(B.arrow) && B.p.along > A.p.along && (arrowed || neighbours);
         if (ok) {
-          if (!cur) cur = { pts: [A.p], rule: A.rule, neutral: true };
-          cur.pts.push(B.p);
+          if (!cur) { cur = { ents: [A], neutral: true }; chains.push(cur); }
+          cur.ents.push(B);
           if (arrowed) cur.neutral = false;
-        } else close();
+        } else cur = null;
       }
-      close();
+      // a pole whose sign has no arrow and that joins nothing still covers the curb around it
+      const inChain = new Set(chains.flatMap(ch => ch.ents));
+      for (const e of list) if (!inChain.has(e) && NEUTRAL.has(e.arrow)) chains.push({ ents: [e], neutral: true, seul: true });
+      for (const ch of chains) {
+        const first = ch.ents[0], last = ch.ents[ch.ents.length - 1];
+        let from = first.p.along, to = last.p.along, ext = false;
+        // no arrow at an end: the sign also applies beyond the pole, up to the next obstacle
+        if (NEUTRAL.has(first.arrow)) {
+          const prev = c.poles[first.p.idx - 1];
+          const lim = Math.max(barrierBefore(from), prev ? prev.along : -Infinity);
+          if (lim < from - 0.5) { from = lim; ext = true; }
+        }
+        if (NEUTRAL.has(last.arrow)) {
+          const next = c.poles[last.p.idx + 1];
+          const lim = Math.min(barrierAfter(to), next ? next.along : Infinity);
+          if (lim > to + 0.5) { to = lim; ext = true; }
+        }
+        if (to - from < 1) continue;
+        const pts = ch.ents.map(e => ({ along: e.p.along, off: e.p.off, id: e.p.id }));
+        zones.push({ cote: ci, from, to, rule: first.rule, pts, sansFleche: ch.neutral, prolonge: ext });
+      }
     }
     // cut zones where an alley opens onto the curb, and restart after it
     const GAP = 1;
@@ -682,7 +700,7 @@ function zonePopup(z, d) {
   const c = cotes[z.cote], r = z.rule, on = ruleActive(r, d), when = describeRule(r);
   const st = on ? r.type : "permis";
   return `<div class="pp-title"><span class="dot" style="background:${CATS[st].color}"></span>${CATS[st].label}</div>
-    <div class="meta" style="color:var(--muted);font-size:12px;margin-bottom:4px">${escapeHtml(c.nom)} · ${Math.round(z.to - z.from)} m · poteaux ${z.pts.map(p => escapeHtml(p.id)).join(" → ")}${z.cutStart || z.cutEnd ? " · coupé (ruelle, intersection ou borne)" : ""}${z.sansFleche ? " · poteaux voisins sans flèche" : ""}</div>
+    <div class="meta" style="color:var(--muted);font-size:12px;margin-bottom:4px">${escapeHtml(c.nom)} · ${Math.round(z.to - z.from)} m · poteaux ${z.pts.map(p => escapeHtml(p.id)).join(" → ")}${z.cutStart || z.cutEnd ? " · coupé (ruelle, intersection ou borne)" : ""}${z.sansFleche ? " · panneau sans flèche" : ""}${z.prolonge ? " · prolongé jusqu'au prochain obstacle (marge de 5 m, ruelle ou autre poteau)" : ""}</div>
     <div class="pp-sign ${on ? "active" : ""}"><div class="raw">${escapeHtml(r.raw)}</div>
     <div class="meta">${on ? "<b>● En vigueur</b>" : "○ Pas en vigueur"} · ${escapeHtml(r.label)}${when ? " · " + escapeHtml(when) : ""}</div></div>`;
 }
