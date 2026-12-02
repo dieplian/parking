@@ -59,6 +59,8 @@
   .legend { list-style: none; margin: 10px 0 0; padding: 0; display: grid; gap: 4px; }
   .legend label { display: flex; align-items: center; gap: 8px; cursor: pointer; font-size: 14px; }
   .legend .n { margin-left: auto; color: var(--muted); font-variant-numeric: tabular-nums; font-size: 12.5px; }
+  .legend-row { display: flex; align-items: center; gap: 8px; font-size: 14px; padding-left: 21px; }
+  .dot.hatch { background: repeating-linear-gradient(135deg, #7d8691 0 2px, rgba(230,230,230,.9) 2px 4px); }
   .dot { width: 12px; height: 12px; border-radius: 50%; flex: none; border: 1.5px solid rgba(0,0,0,.25); }
   .opt { display: flex; gap: 8px; align-items: center; margin-top: 8px; font-size: 14px; cursor: pointer; }
   .status { margin-top: 8px; font-size: 12.5px; color: var(--muted); }
@@ -160,6 +162,7 @@ function parseSign(raw) {
   const rule = {
     raw, type: "info", label: "", always: false, clauses: [], season: null,
     school: false, invert: false, exception: null, duration: null, confident: true,
+    vignette: /\bS3R\b/.test(t),
   };
   let rest = t;
 
@@ -361,6 +364,7 @@ function groupPoles(rows) {
     let p = poles.get(id);
     if (!p) { p = { id, lat, lon, signs: [] }; poles.set(id, p); }
     p.signs.push({ rule: parseSign(r[idx.DESCRIPTION_RPA]), arrow: String(r[idx.FLECHE_PAN] ?? "0") });
+    if (p.signs[p.signs.length - 1].rule.vignette) p.vignette = true;
   }
   return [...poles.values()];
 }
@@ -384,6 +388,16 @@ L.tileLayer("https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png", {
   maxZoom: 19, attribution: '&copy; OpenStreetMap · Données : Ville de Montréal',
 }).addTo(map);
 const renderer = L.canvas({ padding: 0.5 });
+
+/* Hachures pour les zones à vignette (S3R) : rayures gris pâle semi-transparentes */
+const HATCH = (() => {
+  const c = document.createElement("canvas"); c.width = c.height = 6;
+  const x = c.getContext("2d");
+  x.strokeStyle = "rgba(230,230,230,.85)"; x.lineWidth = 1.6; x.beginPath();
+  x.moveTo(-1, 7); x.lineTo(7, -1); x.moveTo(-1, 1); x.lineTo(1, -1); x.moveTo(5, 7); x.lineTo(7, 5);
+  x.stroke();
+  return document.createElement("canvas").getContext("2d").createPattern(c, "repeat");
+})();
 
 const cssVar = n => getComputedStyle(document.documentElement).getPropertyValue(n).trim();
 const colorOf = cat => cssVar(CATS[cat].color.slice(4, -1));
@@ -409,6 +423,9 @@ function buildLegend(counts = {}) {
       <span class="dot" style="background:${c.color}"></span>${c.label}<span class="n">${fmt(k)}</span></label>`;
     legendEl.appendChild(li);
   }
+  const li = document.createElement("li");
+  li.innerHTML = `<span class="legend-row"><span class="dot hatch"></span>Hachures : zone à vignette de résident (S3R)</span>`;
+  legendEl.appendChild(li);
 }
 legendEl.addEventListener("change", e => {
   const k = e.target.dataset.k; if (!k) return;
@@ -567,6 +584,7 @@ function render() {
     const l = L.polyline(zoneLatLngs(t, shift), { renderer, color: colors[st], weight: w, opacity: 0.95, lineCap: "round" });
     l.on("click", e => L.popup({ maxWidth: 320 }).setLatLng(e.latlng).setContent(zonePopup(t, currentDate())).openOn(map));
     l.addTo(map); lines.push(l);
+    if (t.rule.vignette) lines.push(L.polyline(l.getLatLngs(), { renderer, color: HATCH, weight: w, opacity: 1, lineCap: "round", interactive: false }).addTo(map));
   }
   if (showPoles) for (const p of poles) {
     const st = poleStatus(p, d);
@@ -576,6 +594,9 @@ function render() {
     });
     m.on("click", () => m.bindPopup(popupHtml(p, currentDate()), { maxWidth: 320 }).openPopup());
     m.addTo(map); markers.push(m);
+    if (p.vignette) markers.push(L.circleMarker([p.lat, p.lon], {
+      renderer, radius: Math.max(2, radiusFor(z) - 2), stroke: false, fillColor: HATCH, fillOpacity: 1, interactive: false,
+    }).addTo(map));
   }
   buildLegend(km);
 }
