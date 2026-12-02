@@ -1,12 +1,17 @@
 """Associe chaque poteau de stationnement à son côté de rue (Géobase double).
 
 Produit data/cotes-ahuntsic.json, lu par troncons.html :
-  {"cotes": [{"id": COTE_RUE_ID, "nom": "...", "c": [[lat, lon], ...]}, ...],
+  {"cotes": [{"id": COTE_RUE_ID, "nom": "...", "c": [[lat, lon], ...],
+              "r": [[debut_m, fin_m], ...]}, ...],   # entrées de ruelles le long du côté
    "poteaux": {"POTEAU_ID_POT": [index_du_cote, distance_le_long_du_cote_en_m], ...}}
 
 Les côtés de rue de la Géobase double vont d'une intersection à l'autre et
 s'arrêtent avant le croisement. Un tronçon tracé le long d'un seul côté ne
 traverse donc jamais une rue transversale.
+
+Les entrées de ruelles viennent du jeu « Condition des ruelles » (polygones,
+inspection 2019, en MTM zone 8). La conversion MTM -> GPS est ajustée sur les
+poteaux de signalisation, qui ont les deux systèmes (erreur ~ 5 cm).
 
 Usage : python3 scripts/build_cotes.py   (bibliothèque standard seulement)
 """
@@ -24,6 +29,10 @@ Q = "Ahuntsic"
 SIGNS_RESOURCE = "7f1d4ae9-1a12-46d7-953e-6b9c18c78680"
 GEOBASE_DOUBLE = ("https://donnees.montreal.ca/dataset/88493b16-220f-4709-b57b-1ea57c5ba405/"
                   "resource/16f7fa0a-9ce6-4b29-a7fc-00842c593927/download/gbdouble.json")
+RUELLES = ("https://donnees.montreal.ca/dataset/647d5c48-17d1-41c8-957e-4af4eab35b7e/"
+           "resource/1c29747e-4960-446a-8ecc-087ab0cbdab2/download/condition-ruelles-2019.geojson")
+RUELLE_MAX_M = 12.0   # distance max entre la bouche d'une ruelle et le côté de rue
+RUELLE_MAX_LARG = 30.0
 MAX_SNAP_M = 12.0     # au-delà, le poteau reste un simple point
 SIMPLIFY_M = 0.5      # tolérance de simplification des lignes
 OUT = os.path.join(os.path.dirname(__file__), "..", "data", "cotes-ahuntsic.json")
@@ -50,18 +59,47 @@ def get(url):
 def fetch_poles():
     params = urllib.parse.urlencode({
         "resource_id": SIGNS_RESOURCE, "q": Q, "limit": 32000,
-        "fields": "POTEAU_ID_POT,Longitude,Latitude,NOM_ARROND", "records_format": "csv",
+        "fields": "POTEAU_ID_POT,Longitude,Latitude,NOM_ARROND,X,Y", "records_format": "csv",
     })
     res = json.loads(get("https://donnees.montreal.ca/api/3/action/datastore_search?" + params))["result"]
-    poles = {}
-    for pid, lon, lat, arr in csv.reader(io.StringIO(res["records"])):
+    poles, samples = {}, []
+    for pid, lon, lat, arr, X, Y in csv.reader(io.StringIO(res["records"])):
         if arr != ARROND:
             continue
         try:
             poles[pid] = to_xy(float(lon), float(lat))
+            samples.append((float(X), float(Y), float(lat), float(lon)))
         except ValueError:
             pass
-    return poles
+    return poles, samples
+
+
+def fit_mtm(samples):
+    """Quadratic fit MTM8 (X, Y) -> (lat, lon) over the area. Returns a converter to local meters."""
+    X0 = sum(p[0] for p in samples) / len(samples)
+    Y0 = sum(p[1] for p in samples) / len(samples)
+    feats = lambda x, y: (lambda u, v: [1, u, v, u * u, u * v, v * v])((x - X0) / 1000, (y - Y0) / 1000)
+
+    def solve(A, b):
+        n = len(A[0])
+        M = [[sum(r[i] * r[j] for r in A) for j in range(n)] + [sum(r[i] * bb for r, bb in zip(A, b))] for i in range(n)]
+        for i in range(n):
+            piv = max(range(i, n), key=lambda r: abs(M[r][i]))
+            M[i], M[piv] = M[piv], M[i]
+            for r in range(n):
+                if r != i:
+                    f = M[r][i] / M[i][i]
+                    M[r] = [a - f * c for a, c in zip(M[r], M[i])]
+        return [M[i][n] / M[i][i] for i in range(n)]
+
+    A = [feats(p[0], p[1]) for p in samples]
+    cl = solve(A, [p[2] for p in samples])
+    co = solve(A, [p[3] for p in samples])
+
+    def conv(x, y):
+        f = feats(x, y)
+        return to_xy(sum(a * b for a, b in zip(co, f)), sum(a * b for a, b in zip(cl, f)))
+    return conv
 
 
 def simplify(pts, tol):
@@ -88,7 +126,8 @@ def project(p, a, b):
 
 
 def main():
-    poles = fetch_poles()
+    poles, samples = fetch_poles()
+    mtm = fit_mtm(samples)
     print(f"{len(poles)} poteaux")
     xs = [p[0] for p in poles.values()]
     ys = [p[1] for p in poles.values()]
@@ -134,12 +173,60 @@ def main():
             snapped[pid] = (best[1], best[2])
     print(f"{len(snapped)} poteaux rattachés à un côté de rue (≤ {MAX_SNAP_M} m)")
 
+    # Which side of each curb line the sidewalk is on (where the poles stand)
+    offs = defaultdict(list)
+    for pid, (si, a) in snapped.items():
+        s = sides[si]
+        best = None
+        for i in range(len(s["pts"]) - 1):
+            d, t = project(poles[pid], s["pts"][i], s["pts"][i + 1])
+            if best is None or d < best[0]:
+                (x1, y1), (x2, y2) = s["pts"][i], s["pts"][i + 1]
+                best = (d, math.copysign(1, (x2 - x1) * (poles[pid][1] - y1) - (y2 - y1) * (poles[pid][0] - x1)))
+        offs[si].append(best[1])
+    walk = {si: (1 if sum(v) >= 0 else -1) for si, v in offs.items()}
+
+    # Alley mouths: parts of an alley polygon close to a curb line, on its sidewalk side
+    mouths = defaultdict(list)
+    n_alleys = 0
+    for f in json.loads(get(RUELLES))["features"]:
+        if "Ahuntsic" not in (f["properties"].get("arrondissement") or "") or not f["geometry"]:
+            continue
+        n_alleys += 1
+        rings = f["geometry"]["coordinates"] if f["geometry"]["type"] == "Polygon" else [r for poly in f["geometry"]["coordinates"] for r in poly]
+        dense = []
+        for ring in rings:
+            ring = [mtm(c[0], c[1]) for c in ring]
+            for a, b in zip(ring, ring[1:]):
+                n = max(1, int(math.dist(a, b)))
+                dense += [(a[0] + (b[0] - a[0]) * k / n, a[1] + (b[1] - a[1]) * k / n) for k in range(n)]
+        hits = defaultdict(list)
+        for q in dense:
+            gx, gy = int(q[0] // G), int(q[1] // G)
+            for ix in range(gx - 1, gx + 2):
+                for iy in range(gy - 1, gy + 2):
+                    for si, i in grid.get((ix, iy), ()):
+                        if si not in walk:
+                            continue
+                        s = sides[si]
+                        (x1, y1), (x2, y2) = s["pts"][i], s["pts"][i + 1]
+                        d, t = project(q, (x1, y1), (x2, y2))
+                        side = math.copysign(1, (x2 - x1) * (q[1] - y1) - (y2 - y1) * (q[0] - x1))
+                        if d <= RUELLE_MAX_M and side == walk[si] and 0 < t < 1:
+                            hits[si].append(s["cum"][i] + t * (s["cum"][i + 1] - s["cum"][i]))
+        for si, al in hits.items():
+            a, b = min(al), max(al)
+            if b - a <= RUELLE_MAX_LARG:
+                mouths[si].append((round(a, 1), round(b, 1)))
+    print(f"{n_alleys} ruelles, {sum(len(v) for v in mouths.values())} entrées de ruelle sur un côté de rue")
+
     used = sorted({si for si, _ in snapped.values()})
     remap = {si: k for k, si in enumerate(used)}
     out = {
         "source": "Géobase double + Signalisation (stationnement sur rue), Ville de Montréal",
         "cotes": [{"id": sides[si]["id"], "nom": sides[si]["nom"],
-                   "c": [[round(v, 6) for v in to_ll(*pt)] for pt in sides[si]["pts"]]} for si in used],
+                   "c": [[round(v, 6) for v in to_ll(*pt)] for pt in sides[si]["pts"]],
+                   **({"r": sorted(mouths[si])} if mouths.get(si) else {})} for si in used],
         "poteaux": {pid: [remap[si], round(a, 1)] for pid, (si, a) in snapped.items()},
     }
     os.makedirs(os.path.dirname(OUT), exist_ok=True)
