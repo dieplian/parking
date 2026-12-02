@@ -105,7 +105,7 @@
     <ul class="legend" id="legend"></ul>
     <label class="opt"><input type="checkbox" id="showPoles" checked> Afficher les poteaux</label>
     <div class="status" id="status">Chargement des panneaux…</div>
-    <div class="note">Chaque ligne relie un panneau qui ouvre une zone (flèche vers l'avant) au panneau identique qui la ferme (flèche vers l'arrière), en passant par ses poteaux, le long d'un seul côté de rue. Quand plusieurs règles couvrent le même trottoir, leurs lignes sont placées côte à côte. Les lignes sont coupées à l'entrée des ruelles et à 5 m des intersections. Ces 5 m, interdits même sans panneau (C.s.r., art. 386), sont en moutarde, tout comme les 5 m de chaque côté des bornes d'incendie. Chaque ligne prend la couleur de sa propre règle au moment choisi. Les poteaux sans paire restent des points. Sans panneau, le stationnement est généralement permis. En cas de doute, la signalisation sur place a toujours priorité.</div>
+    <div class="note">Chaque ligne relie des poteaux qui portent le même panneau, sur le même côté de rue : d'une flèche vers l'avant à une flèche vers l'arrière, ou entre deux poteaux voisins sans flèche. Quand plusieurs règles couvrent le même trottoir, leurs lignes sont placées côte à côte. Les lignes sont coupées à l'entrée des ruelles et à 5 m des intersections. Ces 5 m, interdits même sans panneau (C.s.r., art. 386), sont en moutarde, tout comme les 5 m de chaque côté des bornes d'incendie. Chaque ligne prend la couleur de sa propre règle au moment choisi. Les poteaux sans paire restent des points. Sans panneau, le stationnement est généralement permis. En cas de doute, la signalisation sur place a toujours priorité.</div>
   </div>
 </section>
 
@@ -578,17 +578,34 @@ function buildTroncons() {
       if (!byText.has(s.rule.raw)) byText.set(s.rule.raw, []);
       byText.get(s.rule.raw).push({ p, arrow: s.arrow, rule: s.rule });
     }
+    c.poles.forEach((p, i) => { p.idx = i; });
     const zones = [];
+    const FWD = new Set(["3", "0", "8"]), BACK = new Set(["2", "0", "8"]);
     for (const list of byText.values()) {
-      let open = null, mids = [];
-      for (const e of list) {
-        if (e.arrow === "3") { open = e; mids = []; }
-        else if (e.arrow === "2" && open && e.p.along > open.p.along) {
-          const pts = [open.p, ...mids, e.p].map(p => ({ along: p.along, off: p.off, id: p.id }));
-          zones.push({ cote: ci, from: open.p.along, to: e.p.along, rule: e.rule, pts });
-          open = null; mids = [];
-        } else if (open && e.p !== open.p) mids.push(e.p);
+      // Two successive poles with the same sign are joined when their arrows face each other or are neutral:
+      //  - start (3) ... end (2): joined even with other poles in between (the zone announced by the arrows);
+      //  - no arrow (0) or double arrow (8) on both: joined only if they are next to each other on the curb.
+      let cur = null;
+      const close = () => {
+        if (cur && cur.pts.length > 1) {
+          const pts = cur.pts.map(p => ({ along: p.along, off: p.off, id: p.id }));
+          zones.push({ cote: ci, from: pts[0].along, to: pts[pts.length - 1].along, rule: cur.rule, pts, sansFleche: cur.neutral });
+        }
+        cur = null;
+      };
+      for (let i = 1; i < list.length; i++) {
+        const A = list[i - 1], B = list[i];
+        if (B.p === A.p) continue;
+        const arrowed = A.arrow === "3" || B.arrow === "2";
+        const neighbours = B.p.idx === A.p.idx + 1;
+        const ok = FWD.has(A.arrow) && BACK.has(B.arrow) && B.p.along > A.p.along && (arrowed || neighbours);
+        if (ok) {
+          if (!cur) cur = { pts: [A.p], rule: A.rule, neutral: true };
+          cur.pts.push(B.p);
+          if (arrowed) cur.neutral = false;
+        } else close();
       }
+      close();
     }
     // cut zones where an alley opens onto the curb, and restart after it
     const GAP = 1;
@@ -665,7 +682,7 @@ function zonePopup(z, d) {
   const c = cotes[z.cote], r = z.rule, on = ruleActive(r, d), when = describeRule(r);
   const st = on ? r.type : "permis";
   return `<div class="pp-title"><span class="dot" style="background:${CATS[st].color}"></span>${CATS[st].label}</div>
-    <div class="meta" style="color:var(--muted);font-size:12px;margin-bottom:4px">${escapeHtml(c.nom)} · ${Math.round(z.to - z.from)} m · poteaux ${z.pts.map(p => escapeHtml(p.id)).join(" → ")}${z.cutStart || z.cutEnd ? " · coupé par une ruelle" : ""}</div>
+    <div class="meta" style="color:var(--muted);font-size:12px;margin-bottom:4px">${escapeHtml(c.nom)} · ${Math.round(z.to - z.from)} m · poteaux ${z.pts.map(p => escapeHtml(p.id)).join(" → ")}${z.cutStart || z.cutEnd ? " · coupé (ruelle, intersection ou borne)" : ""}${z.sansFleche ? " · poteaux voisins sans flèche" : ""}</div>
     <div class="pp-sign ${on ? "active" : ""}"><div class="raw">${escapeHtml(r.raw)}</div>
     <div class="meta">${on ? "<b>● En vigueur</b>" : "○ Pas en vigueur"} · ${escapeHtml(r.label)}${when ? " · " + escapeHtml(when) : ""}</div></div>`;
 }
